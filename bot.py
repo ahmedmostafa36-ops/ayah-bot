@@ -74,7 +74,7 @@ def akey(s):
     return re.sub("[^\u0621-\u064a]", "", clean_ar(s))
 
 
-QLIST = [(q[0], q[1], akey(q[2])) for q in QURAN]
+QLIST = [(q[0].replace("\u0640", ""), q[1], akey(q[2])) for q in QURAN]
 QIDX = {}
 for _n, _a, _k in QLIST:
     QIDX.setdefault(_k, (_n, _a))
