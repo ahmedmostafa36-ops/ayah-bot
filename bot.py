@@ -14,7 +14,7 @@ SLOTS = [tuple(s) for s in CFG["times"]]
 WINDOW = int(CFG.get("window_minutes", 6))
 WRAP = bool(CFG.get("wrap", True))
 
-DIAC = re.compile("[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed\u08f0-\u08ff\ufe70-\ufeff]")
+DIAC = re.compile("[\u0610-\u061a\u0640\u064b-\u065f\u0670\u06d6-\u06ed\u08f0-\u08ff\ufe70-\ufeff]")
 NORM = str.maketrans({"\u0623": "\u0627", "\u0625": "\u0627", "\u0622": "\u0627",
                       "\u0671": "\u0627", "\u0649": "\u064a"})
 
@@ -37,17 +37,22 @@ def load(path, default):
         return default
 
 
-def read_verses():
+def read_posts():
     try:
-        with open("ayat.txt", encoding="utf-8") as f:
-            return [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
+        raw = open("posts.txt", encoding="utf-8").read()
     except FileNotFoundError:
         return []
+    out = []
+    for b in raw.split("\n---\n"):
+        b = b.strip()
+        if b:
+            out.append(b)
+    return out
 
 
-def write_verses(v):
-    with open("ayat.txt", "w", encoding="utf-8") as f:
-        f.write("\n".join(v) + ("\n" if v else ""))
+def write_posts(items):
+    with open("posts.txt", "w", encoding="utf-8") as f:
+        f.write("\n---\n".join(items) + "\n")
 
 
 def same_chat(chat, ref):
@@ -61,69 +66,86 @@ def reply(cid, text):
         print("reply failed:", e)
 
 
+QURAN = load("quran.json", [])
+
+
+def akey(s):
+    """يحوّل النص لمفتاح مقارنة: حروف عربية بس، من غير تشكيل ولا مسافات."""
+    return re.sub("[^\u0621-\u064a]", "", clean_ar(s))
+
+
+QLIST = [(q[0], q[1], akey(q[2])) for q in QURAN]
+QIDX = {}
+for _n, _a, _k in QLIST:
+    QIDX.setdefault(_k, (_n, _a))
+
+
 def lookup_surah(text):
-    """يدور على الآية في مصدر قرآني ويرجع اسم السورة ورقم الآية."""
     text = text.replace("\ufd3f", "").replace("\ufd3e", "").strip()
-    try:
-        url = "https://api.alquran.cloud/v1/search/%s/all/ar" % urllib.parse.quote(text)
-        with urllib.request.urlopen(url, timeout=25) as r:
-            data = json.loads(r.read().decode())
-    except Exception as e:
-        print("lookup failed:", e)
+    if not text or not QURAN:
         return ""
-    qn = clean_ar(text)
-    simple = [m for m in data.get("data", {}).get("matches", [])
-              if m.get("edition", {}).get("identifier") == "quran-simple"]
-    best = None
-    for m in simple:
-        if clean_ar(m.get("text", "")) == qn:
-            best = m
-            break
-    if best is None:
-        subs = [m for m in simple if qn in clean_ar(m.get("text", ""))]
-        if subs:
-            subs.sort(key=lambda m: len(clean_ar(m.get("text", ""))))
-            best = subs[0]
-    if best is None and simple:
-        best = simple[0]
-    if not best:
+    qn = akey(text)
+    if not qn:
         return ""
-    name = DIAC.sub("", best["surah"]["name"]).replace("\u0671", "\u0627").replace("\u0633\u0648\u0631\u0629", "").strip()
-    return "%s|%s" % (name, best["numberInSurah"])
+    if qn in QIDX:
+        name, ayah = QIDX[qn]
+        return "%s|%s" % (name, ayah)
+    for frac in (1.0, 0.75, 0.55, 0.4):
+        q = qn[:max(8, int(len(qn) * frac))]
+        best = None
+        for name, ayah, t in QLIST:
+            if q in t:
+                if best is None or len(t) < best[2]:
+                    best = (name, ayah, len(t))
+        if best:
+            return "%s|%s" % (best[0], best[1])
+    return ""
 
 
-def handle_command(text, cid, verses, meta):
+def label_verses(block):
+    out = []
+    for line in block.split("\n"):
+        out.append(line)
+        s = line.strip()
+        if s.startswith("\ufd3f"):
+            tag = lookup_surah(s)
+            if tag:
+                name, ayah = (tag.split("|") + ["", ""])[:2]
+                out.append("\u0633\u0648\u0631\u0629 %s \u2014 \u0622\u064a\u0629 %s" % (name, ayah))
+    return "\n".join(out)
+
+
+def handle_command(text, cid, posts):
     parts = text.split()
     cmd = parts[0].lower().split("@")[0]
     if cmd == "/list":
-        if not verses:
-            return reply(cid, "مفيش آيات متخزنة لسه.")
-        lines = ["الآيات (%d):" % len(verses)]
-        for i, v in enumerate(verses, 1):
-            tag = meta.get(v, "")
-            lines.append("%d. %s%s" % (i, v, ("  [" + tag.replace("|", ":") + "]") if tag else ""))
+        if not posts:
+            return reply(cid, "\u0645\u0641\u064a\u0634 \u0628\u0648\u0633\u062a\u0627\u062a \u0645\u062a\u062e\u0632\u0646\u0629 \u0644\u0633\u0647.")
+        lines = ["\u0627\u0644\u0628\u0648\u0633\u062a\u0627\u062a (%d):" % len(posts)]
+        for i, p in enumerate(posts[:30], 1):
+            first = p.split("\n")[0][:40]
+            lines.append("%d. %s" % (i, first))
+        if len(posts) > 30:
+            lines.append("... \u0648%d \u0643\u0645\u0627\u0646" % (len(posts) - 30))
         reply(cid, "\n".join(lines)[:3500])
     elif cmd == "/count":
-        reply(cid, "عدد الآيات: %d" % len(verses))
+        reply(cid, "\u0639\u062f\u062f \u0627\u0644\u0628\u0648\u0633\u062a\u0627\u062a: %d" % len(posts))
     elif cmd == "/del":
         if len(parts) < 2 or not parts[1].isdigit():
-            return reply(cid, "اكتب كده: /del 3")
+            return reply(cid, "\u0627\u0643\u062a\u0628 \u0643\u062f\u0647: /del 3")
         n = int(parts[1])
-        if 1 <= n <= len(verses):
-            removed = verses.pop(n - 1)
-            meta.pop(removed, None)
-            write_verses(verses)
-            json.dump(meta, open("meta.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-            reply(cid, "مسحت رقم %d: %s" % (n, removed))
+        if 1 <= n <= len(posts):
+            removed = posts.pop(n - 1)
+            write_posts(posts)
+            reply(cid, "\u0645\u0633\u062d\u062a %d: %s" % (n, removed.split("\n")[0][:40]))
         else:
-            reply(cid, "مفيش رقم %d. عندك %d." % (n, len(verses)))
+            reply(cid, "\u0645\u0641\u064a\u0634 \u0631\u0642\u0645 %d. \u0639\u0646\u062f\u0643 %d." % (n, len(posts)))
     else:
         reply(cid, "/list\n/count\n/del 3")
 
 
 state = load("state.json", {"offset": 0, "index": 0, "last_slot": ""})
-verses = read_verses()
-meta = load("meta.json", {})
+posts = read_posts()
 
 try:
     res = api("getUpdates", offset=state.get("offset", 0), timeout=0, allowed_updates='["channel_post","message"]')
@@ -148,20 +170,15 @@ for u in res.get("result", []):
     if not text:
         continue
     if text.startswith("/"):
-        handle_command(text, chat.get("id"), verses, meta)
+        handle_command(text, chat.get("id"), posts)
         continue
-    if text not in verses:
-        verses.append(text)
-        tag = lookup_surah(text)
-        if tag:
-            meta[text] = tag
-            print("found", tag)
+    if text not in posts:
+        posts.append(text)
         added += 1
 
 if added:
-    write_verses(verses)
-    json.dump(meta, open("meta.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print("added", added, "total", len(verses))
+    write_posts(posts)
+    print("added", added, "total", len(posts))
 
 now = datetime.now(TZ)
 due = None
@@ -175,21 +192,16 @@ if "--test" in sys.argv:
     due = "test %s" % now.isoformat()
 
 if due and due != state.get("last_slot"):
-    if not verses:
-        print("no verses yet")
+    if not posts:
+        print("no posts yet")
     else:
-        idx = int(state.get("index", 0)) % len(verses)
-        text = verses[idx]
-        body = text if (not WRAP or "﴿" in text) else "﴿ %s ﴾" % text
-        tag = meta.get(text, "")
-        if tag:
-            name, ayah = (tag.split("|") + ["", ""])[:2]
-            body += "\nسورة %s — آية %s" % (name, ayah)
+        idx = int(state.get("index", 0)) % len(posts)
+        body = label_verses(posts[idx])
         try:
-            api("sendMessage", chat_id=TARGET, text=body, link_preview_options='{"is_disabled":true}')
-            state["index"] = (idx + 1) % len(verses)
+            api("sendMessage", chat_id=TARGET, text=body[:4096], link_preview_options='{"is_disabled":true}')
+            state["index"] = (idx + 1) % len(posts)
             state["last_slot"] = due
-            print("posted verse", idx + 1, "of", len(verses))
+            print("posted", idx + 1, "of", len(posts))
         except Exception as e:
             print("send failed:", e)
 
