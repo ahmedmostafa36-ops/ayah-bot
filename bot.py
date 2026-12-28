@@ -9,6 +9,9 @@ BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 TARGET = os.environ["TARGET_CHANNEL"].strip()
 SOURCE = os.environ.get("SOURCE_CHANNEL", "").strip()
 
+# الحساب الوحيد المسموح له يضيف آيات (اسم المستخدم على تليجرام، بدون @)
+OWNER_USERNAME = "Ahmed_M_Elshaer"
+
 with open("config.json", encoding="utf-8") as f:
     CFG = json.load(f)
 
@@ -75,6 +78,11 @@ for u in res.get("result", []):
         continue
     if SOURCE and not same_chat(chat, SOURCE):
         continue
+    if OWNER_USERNAME and not (SOURCE and same_chat(chat, SOURCE)):
+        sender = post.get("from") or {}
+        if (sender.get("username") or "").lower() != OWNER_USERNAME.lower():
+            print("ignored sender:", sender.get("username"), sender.get("id"))
+            continue
     text = (post.get("text") or post.get("caption") or "").strip()
     if not text or text.startswith("/"):
         continue
