@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-import json, os, sys, urllib.request, urllib.parse
+import json, os, re, sys, urllib.request, urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -13,6 +13,14 @@ TZ = ZoneInfo(CFG.get("timezone", "Africa/Cairo"))
 SLOTS = [tuple(s) for s in CFG["times"]]
 WINDOW = int(CFG.get("window_minutes", 6))
 WRAP = bool(CFG.get("wrap", True))
+
+DIAC = re.compile("[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed\u08f0-\u08ff\ufe70-\ufeff]")
+NORM = str.maketrans({"\u0623": "\u0627", "\u0625": "\u0627", "\u0622": "\u0627",
+                      "\u0671": "\u0627", "\u0649": "\u064a"})
+
+
+def clean_ar(s):
+    return DIAC.sub("", s).translate(NORM)
 
 
 def api(method, **p):
@@ -53,14 +61,48 @@ def reply(cid, text):
         print("reply failed:", e)
 
 
-def handle_command(text, cid, verses):
+def lookup_surah(text):
+    """يدور على الآية في مصدر قرآني ويرجع اسم السورة ورقم الآية."""
+    text = text.replace("\ufd3f", "").replace("\ufd3e", "").strip()
+    try:
+        url = "https://api.alquran.cloud/v1/search/%s/all/ar" % urllib.parse.quote(text)
+        with urllib.request.urlopen(url, timeout=25) as r:
+            data = json.loads(r.read().decode())
+    except Exception as e:
+        print("lookup failed:", e)
+        return ""
+    qn = clean_ar(text)
+    simple = [m for m in data.get("data", {}).get("matches", [])
+              if m.get("edition", {}).get("identifier") == "quran-simple"]
+    best = None
+    for m in simple:
+        if clean_ar(m.get("text", "")) == qn:
+            best = m
+            break
+    if best is None:
+        subs = [m for m in simple if qn in clean_ar(m.get("text", ""))]
+        if subs:
+            subs.sort(key=lambda m: len(clean_ar(m.get("text", ""))))
+            best = subs[0]
+    if best is None and simple:
+        best = simple[0]
+    if not best:
+        return ""
+    name = DIAC.sub("", best["surah"]["name"]).replace("\u0671", "\u0627").replace("\u0633\u0648\u0631\u0629", "").strip()
+    return "%s|%s" % (name, best["numberInSurah"])
+
+
+def handle_command(text, cid, verses, meta):
     parts = text.split()
     cmd = parts[0].lower().split("@")[0]
     if cmd == "/list":
         if not verses:
             return reply(cid, "مفيش آيات متخزنة لسه.")
-        out = "\n".join(["الآيات (%d):" % len(verses)] + ["%d. %s" % (i, v) for i, v in enumerate(verses, 1)])
-        reply(cid, out[:3500])
+        lines = ["الآيات (%d):" % len(verses)]
+        for i, v in enumerate(verses, 1):
+            tag = meta.get(v, "")
+            lines.append("%d. %s%s" % (i, v, ("  [" + tag.replace("|", ":") + "]") if tag else ""))
+        reply(cid, "\n".join(lines)[:3500])
     elif cmd == "/count":
         reply(cid, "عدد الآيات: %d" % len(verses))
     elif cmd == "/del":
@@ -69,7 +111,9 @@ def handle_command(text, cid, verses):
         n = int(parts[1])
         if 1 <= n <= len(verses):
             removed = verses.pop(n - 1)
+            meta.pop(removed, None)
             write_verses(verses)
+            json.dump(meta, open("meta.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
             reply(cid, "مسحت رقم %d: %s" % (n, removed))
         else:
             reply(cid, "مفيش رقم %d. عندك %d." % (n, len(verses)))
@@ -79,6 +123,7 @@ def handle_command(text, cid, verses):
 
 state = load("state.json", {"offset": 0, "index": 0, "last_slot": ""})
 verses = read_verses()
+meta = load("meta.json", {})
 
 try:
     res = api("getUpdates", offset=state.get("offset", 0), timeout=0, allowed_updates='["channel_post","message"]')
@@ -103,14 +148,19 @@ for u in res.get("result", []):
     if not text:
         continue
     if text.startswith("/"):
-        handle_command(text, chat.get("id"), verses)
+        handle_command(text, chat.get("id"), verses, meta)
         continue
     if text not in verses:
         verses.append(text)
+        tag = lookup_surah(text)
+        if tag:
+            meta[text] = tag
+            print("found", tag)
         added += 1
 
 if added:
     write_verses(verses)
+    json.dump(meta, open("meta.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("added", added, "total", len(verses))
 
 now = datetime.now(TZ)
@@ -131,6 +181,10 @@ if due and due != state.get("last_slot"):
         idx = int(state.get("index", 0)) % len(verses)
         text = verses[idx]
         body = text if (not WRAP or "﴿" in text) else "﴿ %s ﴾" % text
+        tag = meta.get(text, "")
+        if tag:
+            name, ayah = (tag.split("|") + ["", ""])[:2]
+            body += "\nسورة %s — آية %s" % (name, ayah)
         try:
             api("sendMessage", chat_id=TARGET, text=body, link_preview_options='{"is_disabled":true}')
             state["index"] = (idx + 1) % len(verses)
