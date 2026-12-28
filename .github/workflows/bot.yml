@@ -28,3 +28,15 @@ jobs:
           git add -A
           git commit -m update || true
           git push
+      - name: notify
+        if: failure()
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          TARGET_CHANNEL: ${{ secrets.TARGET_CHANNEL }}
+        run: |
+          T="بوت الآيات وقع. افتح Actions وشوف الخطأ."
+          R=$(curl -s "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" --data-urlencode "chat_id=@Ahmed_M_Elshaer" --data-urlencode "text=$T")
+          case "$R" in
+            *'"ok":true'*) ;;
+            *) curl -s "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" --data-urlencode "chat_id=$TARGET_CHANNEL" --data-urlencode "text=$T" > /dev/null ;;
+          esac
