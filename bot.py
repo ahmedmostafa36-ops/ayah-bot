@@ -180,13 +180,18 @@ if added:
     write_posts(posts)
     print("added", added, "total", len(posts))
 
+MAXLATE = int(CFG.get("max_late_minutes", 75))
+
 now = datetime.now(TZ)
-due = None
+cands = []
 for h, m in SLOTS:
     t = now.replace(hour=h, minute=m, second=0, microsecond=0)
-    if 0 <= (now - t).total_seconds() / 60.0 < WINDOW:
-        due = "%s %02d:%02d" % (now.date(), h, m)
-        break
+    delta = (now - t).total_seconds() / 60.0
+    if 0 <= delta <= MAXLATE:
+        cands.append((delta, "%s %02d:%02d" % (now.date(), h, m)))
+
+cands.sort()
+due = cands[0][1] if cands else None
 
 if "--test" in sys.argv:
     due = "test %s" % now.isoformat()
