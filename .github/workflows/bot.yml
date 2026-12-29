@@ -20,7 +20,7 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           TARGET_CHANNEL: ${{ secrets.TARGET_CHANNEL }}
-        run: python bot.py ${{ github.event_name == 'workflow_dispatch' && '--test' || '' }}
+        run: python bot.py
       - name: save
         run: |
           git config user.name ayah-bot
