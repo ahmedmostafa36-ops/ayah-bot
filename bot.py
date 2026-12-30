@@ -159,9 +159,11 @@ def save_state():
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
-def commit_push(msg):
+def commit_push(msg, allow_pull=True):
     git("add", "-A")
     git("commit", "-m", msg)
+    if not allow_pull:
+        return git("push")
     for _ in range(3):
         git("pull", "--rebase", "--autostash")
         if git("push"):
@@ -263,10 +265,9 @@ if due and due != state.get("last_slot"):
         state["index"] = (idx + 1) % len(posts)
         state["last_post_ts"] = datetime.now(TZ).isoformat()
         save_state()
-        if not commit_push("claim " + due):
+        if not commit_push("claim " + due, allow_pull=False):
             print("claim failed, another run took this slot")
-            state = prev
-            save_state()
+            git("reset", "--hard", "origin/main")
             sys.exit(0)
         body = label_verses(posts[idx])
         try:
