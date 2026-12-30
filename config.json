@@ -1,6 +1,7 @@
 {
   "timezone": "Africa/Cairo",
-  "times": [[1, 11], [3, 33], [5, 55], [11, 11], [12, 22], [22, 22]],
-  "window_minutes": 6,
-  "wrap": true
+  "times": [[1,11],[3,33],[5,55],[9,9],[11,11],[12,22],[16,44],[18,16],[20,18],[22,10]],
+  "max_late_minutes": 75,
+  "lead_seconds": 600,
+  "min_gap_minutes": 20
 }
