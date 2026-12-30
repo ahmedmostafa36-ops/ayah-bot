@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-import json, os, re, sys, time, urllib.request, urllib.parse
+import json, os, re, subprocess, sys, time, urllib.request, urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -145,6 +145,31 @@ def handle_command(text, cid, posts):
         reply(cid, "/list\n/count\n/del 3")
 
 
+
+def git(*args):
+    try:
+        return subprocess.run(["git"] + list(args), capture_output=True).returncode == 0
+    except Exception as e:
+        print("git error:", e)
+        return False
+
+
+def save_state():
+    with open("state.json", "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+
+
+def commit_push(msg):
+    git("add", "-A")
+    git("commit", "-m", msg)
+    for _ in range(3):
+        git("pull", "--rebase", "--autostash")
+        if git("push"):
+            return True
+        time.sleep(5)
+    return False
+
+
 state = load("state.json", {"offset": 0, "index": 0, "last_slot": "", "last_post_ts": ""})
 posts = read_posts()
 
@@ -232,18 +257,28 @@ if due and due != state.get("last_slot"):
             print("waiting %.0fs for slot %s" % (wait, slot_key))
             time.sleep(min(wait, LEAD))
         idx = int(state.get("index", 0)) % len(posts)
+        prev = dict(state)
+        # claim the slot in the repo BEFORE posting, so two runs cannot both post it
+        state["last_slot"] = due
+        state["index"] = (idx + 1) % len(posts)
+        state["last_post_ts"] = datetime.now(TZ).isoformat()
+        save_state()
+        if not commit_push("claim " + due):
+            print("claim failed, another run took this slot")
+            state = prev
+            save_state()
+            sys.exit(0)
         body = label_verses(posts[idx])
         try:
             api("sendMessage", chat_id=TARGET, text=body[:4096],
                 link_preview_options='{"is_disabled":true}')
-            state["index"] = (idx + 1) % len(posts)
-            state["last_slot"] = due
-            state["last_post_ts"] = datetime.now(TZ).isoformat()
             print("posted", idx + 1, "of", len(posts), "for", due)
         except Exception as e:
             print("send failed:", e)
-            json.dump(state, open("state.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+            state = prev
+            save_state()
+            commit_push("rollback " + due)
             sys.exit(1)
 
-json.dump(state, open("state.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+save_state()
 print("done")
