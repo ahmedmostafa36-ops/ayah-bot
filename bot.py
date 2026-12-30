@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-import json, os, re, sys, urllib.request, urllib.parse
+import json, os, re, sys, time, urllib.request, urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 TARGET = os.environ["TARGET_CHANNEL"].strip()
-OWNER = "Ahmed_M_Elshaer"
+OWNER = os.environ.get("OWNER_USERNAME", "Ahmed_M_Elshaer").strip()
+OWNER_ID = os.environ.get("OWNER_ID", "").strip()
 
 CFG = json.load(open("config.json", encoding="utf-8"))
 TZ = ZoneInfo(CFG.get("timezone", "Africa/Cairo"))
 SLOTS = [tuple(s) for s in CFG["times"]]
-WINDOW = int(CFG.get("window_minutes", 6))
-WRAP = bool(CFG.get("wrap", True))
+MAXLATE = int(CFG.get("max_late_minutes", 75))
+LEAD = int(CFG.get("lead_seconds", 600))
+MINGAP = int(CFG.get("min_gap_minutes", 20))
 
 DIAC = re.compile("[\u0610-\u061a\u0640\u064b-\u065f\u0670\u06d6-\u06ed\u08f0-\u08ff\ufe70-\ufeff]")
 NORM = str.maketrans({"\u0623": "\u0627", "\u0625": "\u0627", "\u0622": "\u0627",
@@ -70,7 +72,6 @@ QURAN = load("quran.json", [])
 
 
 def akey(s):
-    """يحوّل النص لمفتاح مقارنة: حروف عربية بس، من غير تشكيل ولا مسافات."""
     return re.sub("[^\u0621-\u064a]", "", clean_ar(s))
 
 
@@ -144,11 +145,13 @@ def handle_command(text, cid, posts):
         reply(cid, "/list\n/count\n/del 3")
 
 
-state = load("state.json", {"offset": 0, "index": 0, "last_slot": ""})
+state = load("state.json", {"offset": 0, "index": 0, "last_slot": "", "last_post_ts": ""})
 posts = read_posts()
 
+# ---------- 1) pick up new posts and commands from the bot's private chat ----------
 try:
-    res = api("getUpdates", offset=state.get("offset", 0), timeout=0, allowed_updates='["channel_post","message"]')
+    res = api("getUpdates", offset=state.get("offset", 0), timeout=0,
+              allowed_updates='["channel_post","message"]')
 except Exception as e:
     print("getUpdates failed:", e)
     res = {}
@@ -163,8 +166,12 @@ for u in res.get("result", []):
     if same_chat(chat, TARGET):
         continue
     s = post.get("from") or {}
-    if OWNER and (s.get("username") or "").lower() != OWNER.lower():
-        print("ignored sender:", s.get("username"))
+    if OWNER_ID:
+        allowed = str(s.get("id") or "") == OWNER_ID
+    else:
+        allowed = (s.get("username") or "").lower() == OWNER.lower()
+    if not allowed:
+        print("ignored sender:", s.get("username"), s.get("id"))
         continue
     text = (post.get("text") or post.get("caption") or "").strip()
     if not text:
@@ -180,35 +187,63 @@ if added:
     write_posts(posts)
     print("added", added, "total", len(posts))
 
-MAXLATE = int(CFG.get("max_late_minutes", 75))
-
+# ---------- 2) work out which slot is due (or about to be) ----------
 now = datetime.now(TZ)
 cands = []
 for h, m in SLOTS:
     t = now.replace(hour=h, minute=m, second=0, microsecond=0)
-    delta = (now - t).total_seconds() / 60.0
-    if 0 <= delta <= MAXLATE:
-        cands.append((delta, "%s %02d:%02d" % (now.date(), h, m)))
-
+    delta = (now - t).total_seconds()
+    if 0 <= delta <= MAXLATE * 60:
+        cands.append((0.0, t, "%s %02d:%02d" % (now.date(), h, m)))
+    elif -LEAD <= delta < 0:
+        cands.append((-delta, t, "%s %02d:%02d" % (now.date(), h, m)))
 cands.sort()
-due = cands[0][1] if cands else None
+
+due = None
+slot_time = now
+slot_key = ""
+if cands:
+    _, slot_time, slot_key = cands[0]
+    due = slot_key
 
 if "--test" in sys.argv:
     due = "test %s" % now.isoformat()
+    slot_time = now
 
+# ---------- 3) post, once per slot ----------
 if due and due != state.get("last_slot"):
-    if not posts:
+    last_post = state.get("last_post_ts") or ""
+    too_soon = False
+    if last_post:
+        try:
+            lp = datetime.fromisoformat(last_post)
+            if (now - lp).total_seconds() < MINGAP * 60:
+                too_soon = True
+        except Exception:
+            pass
+
+    if too_soon:
+        print("skip: last post was less than %d minutes ago" % MINGAP)
+    elif not posts:
         print("no posts yet")
     else:
+        wait = (slot_time - now).total_seconds()
+        if wait > 0:
+            print("waiting %.0fs for slot %s" % (wait, slot_key))
+            time.sleep(min(wait, LEAD))
         idx = int(state.get("index", 0)) % len(posts)
         body = label_verses(posts[idx])
         try:
-            api("sendMessage", chat_id=TARGET, text=body[:4096], link_preview_options='{"is_disabled":true}')
+            api("sendMessage", chat_id=TARGET, text=body[:4096],
+                link_preview_options='{"is_disabled":true}')
             state["index"] = (idx + 1) % len(posts)
             state["last_slot"] = due
-            print("posted", idx + 1, "of", len(posts))
+            state["last_post_ts"] = datetime.now(TZ).isoformat()
+            print("posted", idx + 1, "of", len(posts), "for", due)
         except Exception as e:
             print("send failed:", e)
+            json.dump(state, open("state.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+            sys.exit(1)
 
 json.dump(state, open("state.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 print("done")
